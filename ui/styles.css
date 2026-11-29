@@ -9,3 +9,7 @@
     width: auto;
     height: 200px;
 }
+
+#preview .katex {
+  font-size: 16px;
+}

@@ -125,8 +125,8 @@ M(q)\ddot{q}+c(q,\dot{q})+G(q)
 M(q)\ddot{q}
 &= \begin{bmatrix}u\\0\end{bmatrix}-c(q,\dot{q})-G(q) \\
 \\
-h_1 &= u-c_1-G_1 \\
-h_2 &= -c_2-G_2 \\
+\rho_1 &= u-c_1-G_1 \\
+\rho_2 &= -c_2-G_2 \\
 \Delta &= M_{11}M_{22}-M_{12}^2 \\
 &= \big[a+d+2b\cos(q_2)\big]d-\big[d+b\cos(q_2)\big]^2 \\
 &= ad-b^2\cos^2(q_2) \\
@@ -134,17 +134,17 @@ h_2 &= -c_2-G_2 \\
 \begin{bmatrix}\ddot{q}_1\\\ddot{q}_2\end{bmatrix}
 &= \frac{1}{\Delta}
 \begin{bmatrix}M_{22}&-M_{12}\\-M_{12}&M_{11}\end{bmatrix}
-\begin{bmatrix}h_1\\h_2\end{bmatrix} \\
-\ddot{q}_1 &= \frac{M_{22}h_1-M_{12}h_2}{\Delta} \\
-\ddot{q}_2 &= \frac{M_{11}h_2-M_{12}h_1}{\Delta} \\
+\begin{bmatrix}\rho_1\\\rho_2\end{bmatrix} \\
+\ddot{q}_1 &= \frac{M_{22}\rho_1-M_{12}\rho_2}{\Delta} \\
+\ddot{q}_2 &= \frac{M_{11}\rho_2-M_{12}\rho_1}{\Delta} \\
 \\
 x &= \begin{bmatrix}q_1\\q_2\\\dot{q}_1\\\dot{q}_2\end{bmatrix} \\
 \dot{x} &= f(x,u)
 = \begin{bmatrix}
 \dot{q}_1 \\
 \dot{q}_2 \\
-(M_{22}h_1-M_{12}h_2)/\Delta \\
-(M_{11}h_2-M_{12}h_1)/\Delta
+(M_{22}\rho_1-M_{12}\rho_2)/\Delta \\
+(M_{11}\rho_2-M_{12}\rho_1)/\Delta
 \end{bmatrix}
 \end{aligned}
 $$

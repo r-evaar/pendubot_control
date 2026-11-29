@@ -1,25 +1,35 @@
-import numpy as np
-from jax import jit
+from functools import partial
+
+import jax.numpy as jnp
+from jax import jit, lax
+
+def discretize(f, dt):
+    # Discrete dynamics with RK4
+    @jit
+    def F(x, u):
+        # Keep the RK4 arithmetic consistent in planning and replay.
+        x, u = lax.optimization_barrier((x, u))
+        k1 = f(x, u)
+        k2 = f(x + dt * k1 / 2, u)
+        k3 = f(x + dt * k2 / 2, u)
+        k4 = f(x + dt * k3, u)
+        return lax.optimization_barrier(x + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6)
+    return F
 
 
-def solve_trajectory(model, x0, torque, duration=12.0, dt=1/60):
-    """RK4 solver with shoulder torque(t, x) evaluated at each stage."""
-    dynamics = jit(model.dynamics)
+@partial(jit, static_argnames=('F',))
+def scan_rollout(F, x0, u, x_ref=None, K=None):
+    """Apply one torque per sample, with optional feedback about x_ref."""
+    def advance(x, uk):
+        xn = F(x, uk)
+        return xn, (xn, uk)
 
-    def rhs(t, x):
-        return np.asarray(dynamics(x, torque(t, x)), dtype=float)
+    def feedback(x, terms):
+        uk, xk, Kk = terms
+        return advance(x, uk - Kk @ (x - xk))
 
-    t = np.arange(round(duration / dt)) * dt
-    states = np.empty((len(t), 4))
-    states[0] = x0
-    for i in range(len(t) - 1):
-        x = states[i]
-        k1 = rhs(t[i], x)
-        k2 = rhs(t[i] + dt / 2, x + dt * k1 / 2)
-        k3 = rhs(t[i] + dt / 2, x + dt * k2 / 2)
-        k4 = rhs(t[i] + dt, x + dt * k3)
-        states[i + 1] = x + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
-
-    if not np.isfinite(states).all():
-        raise RuntimeError("Pendubot integration produced nonfinite states")
-    return states
+    if K is None:
+        _, (x, u) = lax.scan(advance, x0, u)
+    else:
+        _, (x, u) = lax.scan(feedback, x0, (u, x_ref, K))
+    return jnp.concatenate((x0[None, :], x)), u

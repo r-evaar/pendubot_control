@@ -1,10 +1,12 @@
 import unittest
 from datetime import datetime
 from tests.model import TestPendubotModel
+from tests.controllers import TestControllers
 from path import Path
 
 available_tests = {
     "pre_run": TestPendubotModel,
+    "controllers": TestControllers,
 }
 
 def _log(result, log_file: str = "test_results.log"):
@@ -26,10 +28,12 @@ def _log(result, log_file: str = "test_results.log"):
                 f.write(f"{test}: {traceback}\n")
 
 def run_tests(target: str = "pre_run"):
-    if target not in available_tests:
-        raise ValueError(f"Invalid target: {target}. Available targets: {list(available_tests)}")
+    for t in target if isinstance(target, list) else [target]:
+        if t not in available_tests:
+            raise ValueError(f"Invalid target: {t}. Available targets: {list(available_tests)}")
 
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(available_tests[target])
-    runner = unittest.TextTestRunner(verbosity=2)
-    result = runner.run(suite)
-    _log(result)
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(available_tests[t])
+        runner = unittest.TextTestRunner(verbosity=2)
+        result = runner.run(suite)
+        _log(result)
+

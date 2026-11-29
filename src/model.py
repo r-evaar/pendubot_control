@@ -42,9 +42,9 @@ class PendubotModel:
         c2 = b * jnp.sin(q2) * dq1**2
         c = jnp.array([c1, c2])
 
-        g2 = self.m2 * self.g * self.r2 * jnp.sin(q1 + q2)
-        g1 = (self.m1 * self.r1 + self.m2 * self.l1) * self.g * jnp.sin(q1) + g2
-        G = jnp.array([g1, g2])
+        G2 = self.m2 * self.g * self.r2 * jnp.sin(q1 + q2)
+        G1 = (self.m1 * self.r1 + self.m2 * self.l1) * self.g * jnp.sin(q1) + G2
+        G = jnp.array([G1, G2])
         return M, c, G
 
 
@@ -53,24 +53,26 @@ class PendubotModel:
         x = jnp.asarray(x)
         u = jnp.asarray(u)
         assert x.shape == (4,), f"Expected x to be of shape (4,), got {x.shape}"
-        if u.shape != ():
-            raise ValueError(f"Expected scalar torque u, got shape {u.shape}")
+        if u.shape == (1,):
+            u = u[0]
+        elif u.shape != ():
+            raise ValueError(f"Expected one shoulder torque, got shape {u.shape}")
 
         q, dq = x[:2], x[2:]
 
         M, c, G = self.equations_of_motion(q, dq)
-        h1 = u - c[0] - G[0]
-        h2 = -c[1] - G[1]
+        rho1 = u - c[0] - G[0]
+        rho2 = -c[1] - G[1]
 
-        m11, m12 = M[0]
-        m22 = M[1, 1]
+        M11, M12 = M[0]
+        M22 = M[1, 1]
 
         a, b, d = self.helper_terms()
         delta = a * d - (b * jnp.cos(q[1]))**2
         return jnp.array([
             dq[0], 
             dq[1], 
-            (m22 * h1 - m12 * h2) / delta, 
-            (-m12 * h1 + m11 * h2) / delta
+            (M22 * rho1 - M12 * rho2) / delta,
+            (-M12 * rho1 + M11 * rho2) / delta
         ])
         
