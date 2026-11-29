@@ -1,13 +1,16 @@
 from html import escape
 
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
-from matplotlib.lines import Line2D
 import numpy as np
 from IPython.display import HTML
 
-from .metrics import link_error, mechanical_energy
+from .metrics import mechanical_energy, tracking_error
 from .model import PendubotModel
+
+
+MODES = dict(open_loop='Replay', open_then_lqr='Replay → LQR',
+             closed_loop='Track → LQR', lqr_only='LQR only')
+TRACKING = ('q1_rmse_rad', 'q2_rmse_rad', 'dq1_rmse_rad_s', 'dq2_rmse_rad_s')
 
 
 def _success(run):
@@ -58,7 +61,8 @@ def analyze(results):
         paired.append(dict(method=method, proposal=proposal, substeps=substeps, family=family) | counts)
     summary = [dict(method=m, proposal=p, mode=mode, substeps=s, family=f) | counts
                for (m, p, mode, s, f), counts in groups.items()]
-    return dict(plans=plans, runs=runs, summary=summary, paired=paired)
+    return dict(plans=plans, runs=runs, summary=summary, paired=paired,
+                execution=execution_comparison(results))
 
 
 def table(rows):
@@ -77,19 +81,151 @@ def table(rows):
     return HTML(f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>')
 
 
+def replay_picker(results):
+    import ipywidgets as widgets
+    from IPython.display import display
+    from .evaluation import display_run
+
+    available = {i: r for i, r in enumerate(results['runs']) if len(r['x'])}
+    if not available:
+        return HTML('<p>No trajectories are available to replay.</p>')
+
+    def scenario_label(name):
+        case = results.get('scenarios', {}).get(name, {})
+        joints = ('Shoulder', 'Elbow')
+        if case.get('kick') is not None:
+            changes = ', '.join(f'{joint} {v:+g} rad/s' for joint, v in zip(joints, case['kick']) if v)
+            return f"Kick at {case['kick_time']:g} s · {changes}"
+        if case.get('offset') is not None:
+            q1, q2, dq1, dq2 = case['offset']
+            changes = [f'{joint} {np.rad2deg(q):+g}°' for joint, q in zip(joints, (q1, q2)) if q]
+            changes += [f'{joint} {v:+g} rad/s' for joint, v in zip(joints, (dq1, dq2)) if v]
+            return 'Initial offset · ' + ', '.join(changes)
+        return name.replace('_', ' ').capitalize()
+
+    style = {'description_width': 'initial'}
+    controller = widgets.Dropdown(options=list(dict.fromkeys(r['method'] for r in available.values())),
+                                  description='Controller', style=style,
+                                  layout=widgets.Layout(flex='1 1 8rem', margin='0'))
+    scenario = widgets.Dropdown(description='Scenario', style=style,
+                                layout=widgets.Layout(flex='2 1 15rem', margin='0'))
+    run = widgets.Dropdown(description='Run', style=style,
+                           layout=widgets.Layout(flex='2 1 16rem', margin='0'))
+    animation, status, history = widgets.HTML(), widgets.HTML(), widgets.Output()
+    details = widgets.Accordion(children=[history], titles=('State and torque history',), selected_index=None)
+
+    def show_history(*_):
+        if details.selected_index is None or run.value is None:
+            return
+        fig = trajectory(results, run.value)
+        history.clear_output(wait=True)
+        with history:
+            display(fig)
+        plt.close(fig)
+
+    def show_run(*_):
+        if run.value is None:
+            animation.value, status.value = '', '<p>No matching trajectory.</p>'
+            return
+        row = available[run.value]
+        animation.value = display_run(results, run.value)._repr_html_()
+        capture = 'Yes' if row['metrics']['capture'] else 'No'
+        hold = '—' if row['mode'] == 'open_loop' else ('Yes' if row['metrics']['hold'] else 'No')
+        error = row.get('error')
+        status.value = f'<p><b>Capture</b> {capture} · <b>Hold</b> {hold}</p>'
+        if error:
+            status.value += f'<p>{escape(error)}</p>'
+        show_history()
+
+    def select_run(*_):
+        matches = [(i, r) for i, r in available.items()
+                   if r['method'] == controller.value and r['scenario'] == scenario.value]
+        matches.sort(key=lambda item: (not _success(item[1]), item[1]['mode'] != 'closed_loop',
+                                       item[1]['proposal'] != results.get('primary'), item[1]['substeps'] != 4))
+        options = []
+        for i, row in matches:
+            label = f"{MODES[row['mode']]} · {row['substeps']} RK4 steps"
+            if row['proposal'] is not None:
+                label += ' · ' + row['proposal'].replace('_', ' ')
+            options.append((label, i))
+        run.options = options
+        if options:
+            run.index = 0
+        show_run()
+
+    def select_scenario(*_):
+        names = list(dict.fromkeys(r['scenario'] for r in available.values() if r['method'] == controller.value))
+        previous = scenario.value
+        scenario.options = [(scenario_label(name), name) for name in names]
+        scenario.value = previous if previous in names else ('nominal' if 'nominal' in names else names[0])
+        select_run()
+
+    controller.observe(select_scenario, names='value')
+    scenario.observe(select_run, names='value')
+    run.observe(show_run, names='value')
+    details.observe(show_history, names='selected_index')
+    select_scenario()
+    toolbar = widgets.HBox([controller, scenario, run], layout=widgets.Layout(flex_flow='row wrap'))
+    toolbar.add_class('pendubot-replay-toolbar')
+    animation.add_class('pendubot-replay-animation')
+    status.add_class('pendubot-replay-status')
+    details.add_class('pendubot-replay-details')
+    theme = widgets.HTML('''<style>
+        .pendubot-replay {
+            color-scheme: only light;
+            --replay-surface: #fff;
+            --replay-panel: #f8fafc;
+            --replay-border: #dbe3ee;
+            --replay-text: #1e293b;
+            --replay-focus: #2563eb;
+            background: var(--replay-surface); color: var(--replay-text); border-radius: 14px;
+        }
+        .pendubot-replay :is(.pendubot-replay-toolbar, .pendubot-replay-status, .pendubot-replay-details) {
+            box-sizing: border-box; align-self: center; margin: 0; width: calc(100% - 20px);
+        }
+        .pendubot-replay .pendubot-replay-animation { align-self: stretch; margin: 0; }
+        .pendubot-replay .pendubot-replay-toolbar {
+            justify-content: space-between; align-items: flex-start; gap: 10px 12px; padding: 10px 12px;
+            overflow: visible; font-family: var(--jp-ui-font-family, var(--vscode-font-family, system-ui, sans-serif));
+            border: 1px solid var(--replay-border); border-radius: 12px; background: var(--replay-panel);
+        }
+        .pendubot-replay-toolbar .widget-dropdown {
+            display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+            height: auto; min-width: 0; overflow: visible;
+        }
+        .pendubot-replay-toolbar .widget-label {
+            width: auto; height: auto; line-height: 1.25; margin: 0; text-align: left;
+            font-size: .83rem; font-weight: 600; color: var(--replay-text);
+        }
+        .pendubot-replay .pendubot-replay-toolbar select {
+            box-sizing: border-box; flex: none; width: 100%; height: 34px; padding: 4px 8px;
+            border-radius: 7px; cursor: pointer; border: 1px solid var(--replay-border);
+            appearance: auto; color-scheme: only light;
+            color: var(--replay-text) !important; background: var(--replay-surface) !important;
+        }
+        .pendubot-replay-toolbar select:focus-visible { outline: 2px solid var(--replay-focus); outline-offset: 2px; }
+        .pendubot-replay-status p { color: var(--replay-text); margin: 4px 0 8px; }
+        .pendubot-replay-details :is(.jupyter-widget-Collapse-header, .lm-AccordionPanel-title, .p-AccordionPanel-title) {
+            color: var(--replay-text); background: var(--replay-panel); border-color: var(--replay-border);
+        }
+    </style>''', layout=widgets.Layout(display='none'))
+    panel = widgets.VBox([theme, toolbar, animation, status, details],
+                         layout=widgets.Layout(width='100%', max_width='900px', margin='0 auto', align_self='center'))
+    return panel.add_class('pendubot-replay')
+
+
 def convergence(results, proposal=None):
+    proposal = results.get('primary', 'zero') if proposal is None else proposal
     fig, ax = plt.subplots(figsize=(7, 3.3), layout='constrained')
     colors = {'iLQR': 'tab:blue', 'DDP': 'tab:orange'}
-    styles = ('-', '--', ':', '-.')
-    guesses = list(dict.fromkeys(p['proposal'] for p in results['plans']))
     for p in results['plans']:
-        if proposal is not None and proposal != p['proposal']:
+        if proposal != p['proposal']:
             continue
         J = np.asarray(p['Ji'], dtype=float)
         valid = np.isfinite(J) & (J > 0)
         if valid.any():
-            ax.semilogy(np.flatnonzero(valid), J[valid], label=f"{p['method']} · {p['proposal']}",
-                        color=colors.get(p['method']), ls=styles[guesses.index(p['proposal']) % 4])
+            ax.semilogy(np.flatnonzero(valid), J[valid], label=p['method'],
+                        color=colors.get(p['method']), ls='--' if p['method'] == 'DDP' else '-')
     ax.set(xlabel='Accepted updates', ylabel='Objective J')
     ax.grid(alpha=.25)
     if ax.lines: ax.legend(fontsize='small', ncols=2)
@@ -138,151 +274,96 @@ def trajectory(results, run=0):
     return fig
 
 
-def hold_trace(results, run=0):
-    r = results['runs'][run]
-    N, dt = results['N'], results['dt']
-    x = np.asarray(r['x'])
-    if len(x) <= N+1: return None
-    x = x[N:]
-    t = dt * np.arange(len(x))
-    theta = link_error(x, results['xg'])
-    fig, ax = plt.subplots(2, 1, figsize=(7, 3.6), sharex=True, layout='constrained')
-    ax[0].plot(t, np.rad2deg(theta), label=['Link 1', 'Link 2'])
-    ax[1].plot(t, x[:, 2:] - np.asarray(results['xg'])[2:], label=['Joint 1', 'Joint 2'])
-    bands = results.get('thresholds', {})
-    for a, limit in zip(ax, (bands.get('angle'), bands.get('velocity'))):
-        if limit is not None:
-            limit = np.rad2deg(limit) if a is ax[0] else limit
-            a.axhspan(-limit, limit, color='tab:green', alpha=.15)
-        a.legend(fontsize='small', ncols=2)
-        a.grid(alpha=.22)
-    ax[0].set_ylabel('Link tilt (°)')
-    ax[1].set(ylabel='Speed (rad/s)', xlabel='Time after handoff (s)',
-              xlim=(0., r.get('hold_steps', results['hold_steps'])*dt))
-    return fig
-
-
-def kick_map(results, proposal='zero', substeps=None):
-    kicks = {k: (s['kick_time'], tuple(s['kick'])) for k, s in results.get('scenarios', {}).items()
-             if s.get('kick') is not None and s.get('kick_time') is not None}
-    selected = [r for r in results['runs'] if r['scenario'] in kicks and r['proposal'] == proposal
-                and r['mode'] in ('open_then_lqr', 'closed_loop')]
-    if not selected: return None
-    substeps = max(r['substeps'] for r in selected) if substeps is None else substeps
-    selected = [r for r in selected if r['substeps'] == substeps]
-    methods = list(dict.fromkeys(r['method'] for r in selected))
-    if not methods: return None
-    phases = sorted({v[0] for v in kicks.values()})
-    changes = sorted({v[1] for v in kicks.values()})
-    names = {v: k for k, v in kicks.items()}
-    lookup = {(r['method'], r['scenario'], r['mode']): _success(r) for r in selected}
-    fig, axes = plt.subplots(1, len(methods), figsize=(7, 3.5), squeeze=False, layout='constrained')
-    for ax, method in zip(axes[0], methods):
-        m = np.full((len(changes), len(phases)), np.nan)
-        for i, delta in enumerate(changes):
-            for j, phase in enumerate(phases):
-                s = names.get((phase, delta))
-                a, b = (lookup.get((method, s, mode)) for mode in ('open_then_lqr', 'closed_loop'))
-                if a is not None and b is not None: m[i, j] = int(a)+2*int(b)
-        im = ax.imshow(m, cmap=ListedColormap(['#e5a997', '#b4a9da', '#99cbde', '#60b18b']),
-                       vmin=-.5, vmax=3.5, aspect='auto', interpolation='nearest')
-        ax.set(xticks=range(len(phases)), xticklabels=phases, xlabel='Kick time (s)', title=method)
-        labels = ['(' + ', '.join(f'{v:+g}' if v else '0' for v in d) + ')' for d in changes]
-        ax.set(yticks=range(len(changes)), yticklabels=labels)
-        ax.set_xticks(np.arange(len(phases)+1)-.5, minor=True)
-        ax.set_yticks(np.arange(len(changes)+1)-.5, minor=True)
-        ax.grid(which='minor', color='white', lw=1)
-        ax.tick_params(which='minor', bottom=False, left=False)
-    axes[0, 0].set_ylabel('Velocity jump (rad/s)')
-    bar = fig.colorbar(im, ax=axes.ravel(), ticks=range(4), shrink=.85)
-    bar.ax.set_yticklabels(['Neither', 'Open only', 'Feedback only', 'Both'])
-    return fig
-
-
-def comparison(results, proposal='zero', substeps=4):
-    labels = dict(open_loop='Replay', open_then_lqr='Replay → LQR',
-                  closed_loop='Track → LQR', lqr_only='LQR only')
+def execution_comparison(results, proposal=None, substeps=None):
+    """Outcome counts and full swing-up nominal RMS about each method's saved plan."""
+    proposal = results.get('primary', 'zero') if proposal is None else proposal
+    n = results['N']+1
+    refs = {p['method']: np.asarray(p['x']) for p in results['plans']
+            if p['proposal'] == proposal and len(p['x']) == n}
     groups = {}
     for r in results['runs']:
-        if r['substeps'] == substeps and (r['proposal'] == proposal or r['method'] == 'LQR'):
-            groups.setdefault((r['method'], r['mode']), []).append(r)
-    if not groups: return None
-    i = np.arange(len(groups))
-    labels = [f'{m} · {labels[mode]}' if m != 'LQR' else 'LQR only' for m, mode in groups]
-    counts = [len(g) for g in groups.values()]
-    capture = [sum(bool(r['metrics'].get('capture')) for r in g) for g in groups.values()]
-    success = [np.nan if mode == 'open_loop' else sum(map(_success, g))
-               for (_, mode), g in groups.items()]
-    fig, ax = plt.subplots(figsize=(7, 3.7), layout='constrained')
+        if (substeps is None or r['substeps'] == substeps) and (r['proposal'] == proposal or r['method'] == 'LQR'):
+            groups.setdefault((r['substeps'], r['method'], r['mode']), []).append(r)
+    rows = []
+    for (steps, method, mode), runs in groups.items():
+        nominal = next((r for r in runs if r['scenario'] == 'nominal' and len(r['x']) >= n), None)
+        rms = [None]*4
+        if nominal is not None and method in refs and mode != 'lqr_only':
+            rms = tracking_error(np.asarray(nominal['x'][:n]), refs[method])['rmse']
+        rows.append(dict(method=method, mode=MODES[mode], substeps=steps,
+                         cases=len(runs), captured=sum(bool(r['metrics']['capture']) for r in runs),
+                         captured_and_held=None if mode == 'open_loop' else sum(map(_success, runs)))
+                    | dict(zip(TRACKING, rms)))
+    return rows
+
+
+def comparison(results, proposal=None, substeps=4):
+    rows = execution_comparison(results, proposal, substeps)
+    if not rows: return None
+    i = np.arange(len(rows))
+    labels = [f"{r['method']} · {r['mode']}" if r['method'] != 'LQR' else 'LQR only' for r in rows]
+    counts = [r['cases'] for r in rows]
+    capture, success = (np.array([r[k] for r in rows], dtype=float)
+                        for k in ('captured', 'captured_and_held'))
+    fig, axes = plt.subplots(1, 3, figsize=(8.5, 3.9), sharey=True, width_ratios=(1.6, 1, 1), layout='constrained')
+    ax = axes[0]
     for offset, values, label in [(-.17, capture, 'Capture'), (.17, success, 'Capture and hold')]:
-        bar = ax.barh(i+offset, np.array(values)/counts, height=.30, label=label)
+        bar = ax.barh(i+offset, values/counts, height=.30, label=label)
         ax.bar_label(bar, labels=[f'{v:g}/{n}' if np.isfinite(v) else '' for v, n in zip(values, counts)],
                      padding=3, fontsize='x-small')
-    ax.set(yticks=i, yticklabels=labels, xlim=(0, 1.12), xticks=np.linspace(0, 1, 6),
-           xlabel='Fraction of cases')
+    ax.set(yticks=i, yticklabels=labels, xlim=(0, 1.24), xticks=(0, .5, 1.), xlabel='Fraction of cases')
     ax.invert_yaxis()
-    ax.legend(fontsize='small')
-    ax.grid(axis='x', alpha=.22)
+    ax.legend(fontsize='x-small', loc='lower right')
+    for a, ks, label in zip(axes[1:], (TRACKING[:2], TRACKING[2:]), ('Angle RMS (rad)', 'Speed RMS (rad/s)')):
+        for k, marker, offset, color, name in zip(ks, ('o', 's'), (-.09, .09), ('tab:blue', 'tab:orange'), ('Joint 1', 'Joint 2')):
+            a.plot([r[k] for r in rows], i+offset, marker=marker, ls='', color=color, ms=4, label=name)
+        a.set_xscale('symlog', linthresh=1e-7)
+        a.set(xlim=(0, None), xlabel=label)
+        top = a.get_xlim()[1]
+        ticks = [v for v in (0., 1e-7, 1e-5, 1e-3, .1, 10.) if v <= top]
+        a.set_xticks(ticks, ['0' if not v else rf'$10^{{{np.log10(v):.0f}}}$' for v in ticks],
+                     fontsize='x-small')
+        for j, r in enumerate(rows):
+            if r[ks[0]] is None:
+                a.text(.5, j, '—', transform=a.get_yaxis_transform(), ha='center', va='center', color='.4')
+    axes[-1].legend(fontsize='x-small', loc='lower right')
+    for a in axes: a.grid(axis='x', alpha=.22)
+    T = results['N']*results['dt']
+    fig.suptitle(f'{substeps} RK4 substeps per sample · nominal tracking RMS over 0–{T:g} s', fontsize=11)
     return fig
 
 
 def design_plot(results):
-    rows = [r for r in results.get('sweep', []) if r.get('peak_torque') is not None
-            and np.isfinite(r['peak_torque'])]
-    if not rows: return None
-    fig, axes = plt.subplots(1, 2, figsize=(7.8, 3.7), sharex=True, sharey=True, layout='constrained')
-    factors = sorted({r['factor'] for r in rows})
-    colors = plt.get_cmap('tab20')
-    for i, factor in enumerate(factors):
-        q = [r for r in rows if r['factor'] == factor]
-        for marker, method in (('o', 'iLQR'), ('x', 'DDP')):
-            r = [p for p in q if p['method'] == method]
-            if r:
-                for ax, metric in zip(axes, ('capture_rate', 'success_rate')):
-                    ax.scatter([p['peak_torque'] for p in r], [p[metric] for p in r],
-                               marker=marker, color=colors(i), alpha=.75)
-    axes[0].set(ylabel='Fraction of cases', title='Capture')
-    axes[1].set(title='Capture and hold', ylim=(-.04, 1.04))
-    for ax in axes:
-        ax.set_xlabel('Nominal peak torque (N·m)')
-        ax.grid(alpha=.22)
-    handles = [Line2D([], [], ls='', color=colors(i), marker='s', label=f)
-               for i, f in enumerate(factors)]
-    handles += [Line2D([], [], ls='', color='.2', marker=m, label=name)
-                for m, name in (('o', 'iLQR'), ('x', 'DDP'))]
-    fig.legend(handles=handles, fontsize='x-small', ncols=5, loc='outside lower center')
-    return fig
-
-
-def amplification(results, proposal=None):
-    proposal = results.get('primary') if proposal is None else proposal
-    plans = [p for p in results['plans'] if p['proposal'] == proposal and p.get('amplification')]
-    if not plans: return None
-    fig, axes = plt.subplots(len(plans), 1, figsize=(7, 2.7*len(plans)), squeeze=False,
-                             sharex=True, layout='constrained')
-    for ax, p in zip(axes[:, 0], plans):
-        for i, row in enumerate(p['amplification']):
-            for mode, ls in (('open_loop', '--'), ('closed_loop', '-')):
-                name = 'Open' if mode == 'open_loop' else 'Feedback'
-                ax.semilogy(row['time'], row[mode], ls=ls, color=f'C{i}', lw=1.1,
-                            label=f"{name}, {row['phase']:.0%} of T")
-        ax.axhline(1., color='.55', lw=.7)
-        ax.axvline(results['N']*results['dt'], color='.35', ls=':', lw=.8)
-        ax.set(title=p['method'], ylabel='Scaled amplification')
-        ax.grid(alpha=.22)
-    axes[-1, 0].set_xlabel('Time (s)')
-    axes[0, 0].legend(ncols=3, fontsize='x-small')
+    cases = {('baseline', '1'): 'Baseline\n100 iterations', ('iterations', '300'): '300 iterations',
+             ('R', '4x'): 'Torque\nweight ×4', ('Q_N_speeds', '4x'): 'Terminal speed\nweights ×4',
+             ('braking_R', '4x / 4x'): 'Both weights ×4'}
+    rows = {(r['factor'], r['level'], r['method']): r for r in results.get('sweep', [])}
+    if not any(key[:2] in cases for key in rows): return None
+    fig, axes = plt.subplots(2, 1, figsize=(7.4, 4.2), sharex=True, layout='constrained')
+    i = np.arange(len(cases))
+    for offset, method in ((-.19, 'iLQR'), (.19, 'DDP')):
+        selected = [rows.get((*k, method), {}) for k in cases]
+        axes[0].bar(i+offset, [np.nan if r.get('peak_torque') is None else r['peak_torque'] for r in selected],
+                    width=.36, label=method)
+        bars = axes[1].bar(i+offset, [np.nan if r.get('baseline_J') is None else r['baseline_J'] for r in selected],
+                           width=.36, label=method)
+        labels = [f"{round(r['success_rate']*len(r['cases']))}/{len(r['cases'])}" if r.get('cases') else ''
+                  for r in selected]
+        axes[1].bar_label(bars, labels=labels, padding=2, fontsize='x-small')
+    axes[0].set_ylabel('Peak nominal torque (N·m)', fontsize='small')
+    axes[0].legend(fontsize='small')
+    axes[1].set(ylabel='Baseline-weight cost', xticks=i, xticklabels=list(cases.values()))
+    axes[1].margins(y=.2)
+    for ax in axes: ax.grid(axis='y', alpha=.22)
     return fig
 
 
 def visualize(results, run=0):
-    """Return the main figures for the selected run and paired kick study."""
-    figures = dict(convergence=convergence(results), design=design_plot(results),
-                   amplification=amplification(results))
+    """Return the main figures for the selected run and controller comparison."""
+    figures = dict(convergence=convergence(results), design=design_plot(results))
     if results['runs']:
         r = results['runs'][run]
         proposal = results.get('primary', r['proposal'])
-        figures |= dict(trajectory=trajectory(results, run), hold=hold_trace(results, run),
-                        comparison=comparison(results, proposal, r['substeps']),
-                        kicks=kick_map(results, proposal, r['substeps']))
+        figures |= dict(trajectory=trajectory(results, run),
+                        comparison=comparison(results, proposal, r['substeps']))
     return {name: fig for name, fig in figures.items() if fig is not None}

@@ -15,6 +15,14 @@ MODES = ('open_loop', 'open_then_lqr', 'closed_loop', 'lqr_only')
 def final_gains(controller, result, xg):
     # Linearize about the accepted plan. The feedforward step is for planning.
     controller.x_bar, controller.u_bar = result.x.copy(), result.u.copy()
+    if not getattr(controller, 'uses_corrections', True):
+        terms = controller.final_terms if controller.history and controller.history[-1] is result else None
+        if terms is None:
+            terms = controller.backward_pass(xg)
+        d_max = float(np.max(np.linalg.norm(terms['d'], axis=1)))
+        if not (np.isfinite(terms['L']).all() and np.isfinite(d_max)):
+            raise FloatingPointError('Nonfinite final trajectory gains')
+        return terms['L'], d_max, 0.
     damping = getattr(controller, 'damping', 0.)
     try:
         for value in (0., 1e-6, 1e-4, 1e-2, 1., 1e2, 1e4, 1e6, 1e8):

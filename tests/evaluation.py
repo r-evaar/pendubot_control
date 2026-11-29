@@ -1,9 +1,12 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+from src import controllers_base, correction
 from src.controllers import ControllerParams
 from src.evaluation import default_scenarios, display_run, load, optimize, replay, save
 from src.model import PendubotModel
@@ -46,3 +49,22 @@ class TestEvaluation(unittest.TestCase):
             np.testing.assert_array_equal(a['x'], b['x'])
             np.testing.assert_array_equal(a['u'], b['u'])
         self.assertIn('Pendubot animation', display_run(loaded)._repr_html_())
+
+    def test_base_study_isolates_failed_planner(self):
+        params = replace(self.params, use_corrections=False)
+        with patch.object(correction, 'invalid_run', side_effect=AssertionError('Used a correction')), \
+             patch.object(controllers_base.DDP, 'backward_pass', side_effect=np.linalg.LinAlgError('Singular matrix')) as backward:
+            results = optimize(self.model, params, {'zero': np.zeros((20,1))}, x0=self.xg,
+                               modes=('iLQR','DDP'), scenarios={'nominal': {}}, substeps=(1,),
+                               hold=.2, checks=False)
+        self.assertEqual(backward.call_count, 2) # Warm-up and solve.
+        planned, failed = results['plans']
+        self.assertEqual(planned['gain_damping'], 0.)
+        self.assertEqual(failed['status'], 'FAILED')
+        self.assertEqual((failed['iterations'], failed['backward_failures']), (1, 1))
+        self.assertIsNone(failed['gains'])
+        self.assertIn('Singular matrix', failed['error'])
+        with TemporaryDirectory() as directory:
+            loaded = load(save(results, Path(directory)/'study.json'))
+        self.assertFalse(loaded['params']['use_corrections'])
+        self.assertEqual([r['error'] for r in replay(loaded)['runs']], [r['error'] for r in loaded['runs']])

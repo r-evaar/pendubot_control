@@ -3,9 +3,11 @@ from functools import partial
 import jax.numpy as jnp
 from jax import jit, lax
 
-def discretize(f, dt):
+from src.correction import compile_step
+
+
+def discretize(f, dt, *, compiled=True):
     # Discrete dynamics with RK4
-    @jit
     def F(x, u):
         # Keep the RK4 arithmetic consistent in planning and replay.
         x, u = lax.optimization_barrier((x, u))
@@ -14,7 +16,7 @@ def discretize(f, dt):
         k3 = f(x + dt * k2 / 2, u)
         k4 = f(x + dt * k3, u)
         return lax.optimization_barrier(x + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6)
-    return F
+    return compile_step(F) if compiled else F
 
 
 @partial(jit, static_argnames=('F',))

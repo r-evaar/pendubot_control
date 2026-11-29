@@ -5,18 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pendubot animation</title>
   <style>
-    html { background: #fff; color-scheme: light; }
+    html {
+      color-scheme: only light;
+      --surface: #fff;
+      --panel: #f8fafc;
+      --stage: #f0f5fb;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #475569;
+      --accent: #2563eb;
+      --elbow: #7c3aed;
+      --negative: #d97706;
+      --hardware: #334155;
+      background: var(--surface);
+    }
 
     body {
       box-sizing: border-box;
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: clamp(12px, 2vw, 20px);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      grid-template-rows: minmax(0, 1fr);
+      gap: 12px;
       height: 100vh;
       margin: 0;
-      padding: clamp(12px, 2vw, 20px);
-      background: #fff;
-      color: #1e293b;
+      padding: 10px;
+      background: var(--surface);
+      color: var(--text);
       font: clamp(10px, 1.5vw, 14px) system-ui, sans-serif;
     }
 
@@ -24,61 +38,85 @@
       display: flex;
       flex-direction: column;
       justify-content: center;
-      gap: clamp(8px, 1.7vw, 16px);
+      gap: clamp(6px, 1.2vw, 10px);
       min-width: 0;
       min-height: 0;
       overflow: auto;
-      padding: clamp(8px, 2vw, 20px);
-      border: 1px solid #e2e8f0;
-      border-radius: 16px;
-      background: linear-gradient(145deg, #f8fafc, #f1f5f9);
+      padding: clamp(10px, 1.5vw, 14px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: linear-gradient(145deg, var(--panel), var(--stage));
       box-shadow: 0 4px 16px #0f172a08;
     }
 
     .panel-title { margin: 0; font-size: clamp(12px, 1.8vw, 17px); font-weight: 600; }
     .readouts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: clamp(8px, 1.5vw, 14px); }
     .joint-monitors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(8px, 1.5vw, 14px); }
-    .joint-monitor { padding: clamp(4px, 0.9vw, 8px); background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; }
-    .joint-heading { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 4px; color: #64748b; font-size: clamp(8px, 1.1vw, 11px); }
-    .joint-heading strong { color: #334155; font-size: clamp(12px, 1.6vw, 16px); }
-    .joint-monitor svg { width: clamp(40px, 11vw, 104px); height: auto; margin: 2px auto; }
-    .joint-monitor output { display: block; min-width: 0; text-align: center; font-size: clamp(11px, 1.9vw, 18px); font-weight: 600; color: #0f172a; }
-    .monitor-label { color: #475569; }
-    #time { display: block; margin-top: 6px; font-size: clamp(16px, 3.5vw, 32px); font-weight: 600; text-align: left; }
-    .stage { display: grid; place-items: center; min-width: 0; min-height: 0; }
+    .joint-monitor { padding: clamp(4px, 0.9vw, 8px); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+    .joint-heading { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 4px; color: var(--muted); font-size: clamp(8px, 1.1vw, 11px); }
+    .joint-heading strong { color: var(--text); font-size: clamp(12px, 1.6vw, 16px); }
+    .joint-monitor svg { display: block; width: clamp(40px, 9vw, 72px); height: auto; margin: 2px auto; }
+    .joint-monitor svg text { fill: var(--muted); }
+    .joint-monitor output { display: block; min-width: 0; text-align: center; font-size: clamp(11px, 1.9vw, 18px); font-weight: 600; color: var(--text); }
+    .monitor-label { color: var(--muted); }
+    #time { display: block; margin-top: 4px; font-size: clamp(16px, 3.2vw, 28px); font-weight: 600; text-align: left; }
+    .stage {
+      display: grid;
+      place-items: center;
+      min-width: 0;
+      min-height: 0;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: radial-gradient(ellipse at center, var(--surface), var(--stage));
+    }
 
-    svg {
+    .stage svg {
       display: block;
       width: 100%;
       height: 100%;
       min-height: 0;
-      background: #fff;
     }
 
     .controls {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding-top: 12px;
-      border-top: 1px solid #e2e8f0;
+      padding-top: 9px;
+      border-top: 1px solid var(--border);
     }
 
-    .torque-header { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-bottom: 10px; color: #475569; }
+    .torque-header { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 6px; color: var(--muted); }
     .torque-scale { display: flex; justify-content: space-between; align-items: center; }
-    #torque-value { color: #0f172a; font-size: clamp(10px, 2.4vw, 24px); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    #torque-meter { position: relative; height: 8px; overflow: hidden; background: #e2e8f0; border-radius: 4px; }
-    #torque-meter::after { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #64748b; }
-    #torque-fill { position: absolute; height: 100%; background: #2563eb; }
-    .torque-scale { margin-top: 4px; color: #64748b; font-size: 10px; font-variant-numeric: tabular-nums; }
+    #torque-value { color: var(--text); font-size: clamp(10px, 2.4vw, 24px); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #torque-meter { position: relative; height: 8px; overflow: hidden; background: var(--border); border-radius: 4px; }
+    #torque-meter::after { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--muted); }
+    #torque-fill { position: absolute; height: 100%; background: var(--accent); }
+    .torque-scale { margin-top: 4px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 
-    .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: clamp(9px, 1.3vw, 12px); color: #475569; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: clamp(9px, 1.3vw, 12px); color: var(--muted); }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .legend i { box-sizing: border-box; display: inline-block; width: 12px; height: 12px; }
-    .motor-key { border-radius: 3px; background: #334155; }
-    .hinge-key { border: 2px solid #334155; border-radius: 50%; background: #fff; }
-    button { min-width: 64px; padding: 5px 10px; background: #f8fafc; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 5px; }
-    input { flex: 1; min-width: 0; accent-color: #2563eb; }
+    .motor-key { border-radius: 3px; background: var(--hardware); }
+    .hinge-key { border: 2px solid var(--hardware); border-radius: 50%; background: var(--surface); }
+    button { min-width: 68px; padding: 6px 12px; background: #1d4ed8; color: #fff; border: 0; border-radius: 7px; font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover:not(:disabled) { background: #1e40af; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    button:disabled { opacity: .55; cursor: default; }
+    input { flex: 1; min-width: 0; accent-color: var(--accent); }
     output { min-width: 6ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+    @media (max-width: 480px) {
+      body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 8px; }
+      .monitors { grid-row: 2; padding: 8px 10px; }
+      .stage { grid-row: 1; padding: 4px; }
+      .joint-monitor { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 6px; }
+      .joint-heading { justify-content: flex-start; grid-column: 2; grid-row: 1; }
+      .joint-monitor svg { grid-column: 1; grid-row: 1 / span 2; width: 36px; margin: 0; }
+      .joint-monitor output { grid-column: 2; grid-row: 2; text-align: left; }
+      .controls { padding-top: 5px; }
+      .torque-header { margin-bottom: 4px; }
+    }
   </style>
 </head>
 <body>
@@ -101,13 +139,13 @@
       <section class="joint-monitor" aria-label="Shoulder angle monitor">
         <div class="joint-heading"><strong>q₁</strong><span>Shoulder</span></div>
         <svg id="q1-dial" viewBox="0 0 100 108" role="img" aria-label="Shoulder angle">
-          <circle cx="50" cy="50" r="43" fill="none" stroke="#cbd5e1" stroke-width="3" stroke-dasharray="1 6.5" />
-          <circle cx="50" cy="50" r="35" fill="#eff6ff" stroke="#dbeafe" stroke-width="2" />
-          <g id="q1-pointer" stroke="#2563eb" fill="#2563eb">
+          <circle cx="50" cy="50" r="43" fill="none" stroke="var(--border)" stroke-width="3" stroke-dasharray="1 6.5" />
+          <circle cx="50" cy="50" r="35" fill="#eff6ff" stroke="var(--border)" stroke-width="2" />
+          <g id="q1-pointer" stroke="var(--accent)" fill="var(--accent)">
             <path d="M50,44 V80" stroke-width="2.5" stroke-linecap="round" />
             <circle cx="50" cy="85" r="4" stroke="#fff" stroke-width="2" />
           </g>
-          <circle cx="50" cy="50" r="4" fill="#2563eb" />
+          <circle cx="50" cy="50" r="4" fill="var(--accent)" />
           <text x="50" y="105" text-anchor="middle" font-size="8" fill="#64748b">0°</text>
         </svg>
         <output id="q1-value" aria-label="Shoulder angle in degrees">0.0°</output>
@@ -115,13 +153,13 @@
       <section class="joint-monitor" aria-label="Relative elbow angle monitor">
         <div class="joint-heading"><strong>q₂</strong><span>Elbow · relative</span></div>
         <svg id="q2-dial" viewBox="0 0 100 108" role="img" aria-label="Relative elbow angle">
-          <circle cx="50" cy="50" r="43" fill="none" stroke="#cbd5e1" stroke-width="3" stroke-dasharray="1 6.5" />
-          <circle cx="50" cy="50" r="35" fill="#f5f3ff" stroke="#ede9fe" stroke-width="2" />
-          <g id="q2-pointer" stroke="#7c3aed" fill="#7c3aed">
+          <circle cx="50" cy="50" r="43" fill="none" stroke="var(--border)" stroke-width="3" stroke-dasharray="1 6.5" />
+          <circle cx="50" cy="50" r="35" fill="#f5f3ff" stroke="var(--border)" stroke-width="2" />
+          <g id="q2-pointer" stroke="var(--elbow)" fill="var(--elbow)">
             <path d="M50,44 V80" stroke-width="2.5" stroke-linecap="round" />
             <circle cx="50" cy="85" r="4" stroke="#fff" stroke-width="2" />
           </g>
-          <circle cx="50" cy="50" r="4" fill="#7c3aed" />
+          <circle cx="50" cy="50" r="4" fill="var(--elbow)" />
           <text x="50" y="105" text-anchor="middle" font-size="8" fill="#64748b">0°</text>
         </svg>
         <output id="q2-value" aria-label="Relative elbow angle in degrees">0.0°</output>
@@ -137,7 +175,7 @@
     </div>
   </aside>
   <main class="stage">
-  <svg viewBox="-1.06 -1.06 2.12 2.12" role="img" aria-labelledby="mechanism-title mechanism-description">
+  <svg id="mechanism" viewBox="-1.06 -1.06 2.12 2.12" role="img" aria-labelledby="mechanism-title mechanism-description">
     <title id="mechanism-title">Wall-mounted Pendubot</title>
     <desc id="mechanism-description">A fixed shoulder motor drives the first link. The elbow is a small, unpowered pin joint.</desc>
     <defs>
@@ -161,7 +199,7 @@
     </g>
     <!-- Stationary motor housing: larger, darker, and visibly bolted down. -->
     <g aria-label="Shoulder motor housing">
-      <rect x="-0.115" y="-0.12" width="0.23" height="0.24" rx="0.035" fill="#334155" stroke="#0f172a" stroke-width="0.012" />
+      <rect x="-0.115" y="-0.12" width="0.23" height="0.24" rx="0.035" fill="var(--hardware)" stroke="#0f172a" stroke-width="0.012" />
       <path d="M-0.075,-0.12 V-0.075 M-0.025,-0.12 V-0.085 M0.025,-0.12 V-0.085 M0.075,-0.12 V-0.075
                M-0.075,0.075 V0.12 M-0.025,0.085 V0.12 M0.025,0.085 V0.12 M0.075,0.075 V0.12"
             stroke="#64748b" stroke-width="0.009" />
@@ -172,7 +210,7 @@
         <circle cx="0.085" cy="0.085" r="0.009" />
       </g>
     </g>
-    <polyline id="links" fill="none" stroke="#2563eb" stroke-width="0.028"
+    <polyline id="links" fill="none" stroke="var(--accent)" stroke-width="0.028"
               stroke-linecap="round" stroke-linejoin="round" />
     <g id="shoulder-shaft" aria-label="Driven shoulder shaft">
       <circle r="0.065" fill="#dbeafe" stroke="#0f172a" stroke-width="0.012" />
@@ -184,7 +222,7 @@
       <circle r="0.043" fill="#fff" stroke="#334155" stroke-width="0.012" />
       <circle r="0.013" fill="#64748b" />
     </g>
-    <circle id="tip" r="0.022" fill="#2563eb" />
+    <circle id="tip" r="0.022" fill="var(--accent)" />
   </svg>
   </main>
 
@@ -215,10 +253,22 @@
     }
     const firstLength = l1 / (l1 + l2);
     const secondLength = l2 / (l1 + l2);
-    const tips = angles.map(([q1, q2]) => [
-      firstLength * Math.sin(q1) + secondLength * Math.sin(q1 + q2),
-      firstLength * Math.cos(q1) + secondLength * Math.cos(q1 + q2),
+    const elbows = angles.map(([q1]) => [firstLength * Math.sin(q1), firstLength * Math.cos(q1)]);
+    const tips = angles.map(([q1, q2], i) => [
+      elbows[i][0] + secondLength * Math.sin(q1 + q2),
+      elbows[i][1] + secondLength * Math.cos(q1 + q2),
     ]);
+    // Fit the sweep and the fixed wall attachment in one centered view.
+    let halfWidth = 0.575, minY = -0.2, maxY = 0.2;
+    for (const [x, y] of elbows.concat(tips)) {
+      halfWidth = Math.max(halfWidth, Math.abs(x));
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    const viewWidth = 2 * halfWidth + 0.16;
+    const viewHeight = Math.max(maxY - minY, 1.15) + 0.16;
+    document.querySelector('#mechanism').setAttribute('viewBox',
+      `${-viewWidth / 2} ${(minY + maxY - viewHeight) / 2} ${viewWidth} ${viewHeight}`);
     const trailWindow = 3;
     const trail = document.querySelector('#tip-trail');
     const trailSegments = Array.from({length: Math.min(angles.length - 1, Math.ceil(trailWindow / dt) + 1)}, () => {
@@ -233,17 +283,15 @@
 
     function draw(index) {
       frame = index;
-      const [q1, q2] = angles[index];
+      const [q1] = angles[index];
       jointMonitors.forEach((monitor, joint) => {
         const degrees = ((angles[index][joint] * 180 / Math.PI) % 360 + 360) % 360;
         monitor.pointer.setAttribute('transform', `rotate(${-degrees} 50 50)`);
         monitor.value.value = `${(Math.round(degrees * 10) / 10 % 360).toFixed(1)}°`;
         monitor.dial.setAttribute('aria-label', `${joint === 0 ? 'Shoulder' : 'Relative elbow'} angle: ${monitor.value.value}, positive anticlockwise`);
       });
-      const elbowX = firstLength * Math.sin(q1);
-      const elbowY = firstLength * Math.cos(q1);
-      const tipX = elbowX + secondLength * Math.sin(q1 + q2);
-      const tipY = elbowY + secondLength * Math.cos(q1 + q2);
+      const [elbowX, elbowY] = elbows[index];
+      const [tipX, tipY] = tips[index];
       links.setAttribute('points', `0,0 ${elbowX},${elbowY} ${tipX},${tipY}`);
       shoulderShaft.setAttribute('transform', `rotate(${-q1 * 180 / Math.PI})`);
       elbow.setAttribute('transform', `translate(${elbowX},${elbowY})`);
@@ -269,7 +317,7 @@
         torqueMeter.setAttribute('aria-valuetext', torqueValue.value);
         torqueFill.style.left = `${50 + Math.min(0, value / torqueLimit * 50)}%`;
         torqueFill.style.width = `${Math.abs(value) / torqueLimit * 50}%`;
-        torqueFill.style.background = value < 0 ? '#d97706' : '#2563eb';
+        torqueFill.style.background = value < 0 ? 'var(--negative)' : 'var(--accent)';
       }
       slider.value = index;
       time.value = `${(index * dt).toFixed(3)} s`;

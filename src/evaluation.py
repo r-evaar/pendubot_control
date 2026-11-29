@@ -5,15 +5,17 @@ from time import perf_counter
 
 import jax
 import numpy as np
+from tqdm import tqdm
 
 from src.controllers import ControllerParams, DDP, LQR, iLQR
-from src import metrics
+from src import controllers_base, metrics
 from src.model import PendubotModel
 from src.policy import NUMERIC_ERRORS, Policy, final_gains
 from src.simulator import animate
 
 
 METHODS = {'iLQR': iLQR, 'DDP': DDP, 'LQR': LQR}
+BASE_METHODS = {'iLQR': controllers_base.iLQR, 'DDP': controllers_base.DDP, 'LQR': controllers_base.LQR}
 RESULT_PATH = Path('results/study.json')
 
 
@@ -37,18 +39,31 @@ def default_scenarios(T):
     return scenarios
 
 
+def _solve(C, x0, xg, u):
+    if C.params.use_corrections:
+        return C.optimize(x0, xg, u)
+    started = perf_counter()
+    try:
+        return C.optimize(x0, xg, u)
+    except NUMERIC_ERRORS as exc:
+        return metrics.TrajectoryResult(np.empty((0, C.n)), np.empty((0, C.m)), np.inf,
+                                        'FAILED', 0, [], error=str(exc), optim_time=perf_counter()-started)
+
+
 def _plan(C, method, name, x0, xg, u, repeats):
-    result = C.optimize(x0, xg, u)
+    result = _solve(C, x0, xg, u)
     repairs = C.repair_eigenvalues.copy()
-    results = [result] + [C.optimize(x0, xg, u) for _ in range(repeats-1)]
+    results = [result] + [_solve(C, x0, xg, u) for _ in range(repeats-1)]
     t = np.array([r.optim_time for r in results])
     gains, damping, d_max, gain_error = None, None, None, None
-    if len(result.u) == C.N and np.isfinite(result.J):
+    log = result.log or []
+    if not C.params.use_corrections and log and log[-1][-1] == 'BACKWARD_FAILED':
+        gain_error = result.error
+    elif len(result.u) == C.N and np.isfinite(result.J):
         try:
             gains, d_max, damping = final_gains(C, result, xg)
         except NUMERIC_ERRORS as exc:
             gain_error = str(exc)
-    log = result.log or []
     objective = None
     if len(result.u) == C.N and np.isfinite(result.J):
         objective = metrics.objective_terms(xg, result.x, result.u, C.dt, C.Q, C.Q_N, C.R)
@@ -142,50 +157,26 @@ def _execute(policy, plan, x0, params, method, proposal, mode, name, scenario, s
     return record
 
 
-def _amplification(policy, plan):
-    A, B = jax.device_get(jax.jit(jax.vmap(jax.jacfwd(policy.F[1], argnums=(0, 1))))(
-        plan['x'][:-1], plan['u']))
-    S = np.diag([np.deg2rad(5), np.deg2rad(5), 0.25, 0.25])
-    S_inv = np.diag(1/np.diag(S))
-    hold = np.broadcast_to(policy.A-policy.B@policy.K, (policy.hold_steps, 4, 4))
-    rows = []
-    for phase in (0.25, 0.5, 0.75):
-        k = round(phase*policy.N)
-        pair = dict(phase=phase, time=policy.dt*np.arange(k, policy.N+policy.hold_steps+1))
-        for mode, matrices in [('open_loop', A), ('closed_loop', A-B@plan['gains'])]:
-            p, norms = np.eye(4), [1.]
-            for M in np.concatenate((matrices[k:], hold)):
-                with np.errstate(over='ignore', invalid='ignore'):
-                    p = M@p
-                    normalized = S_inv@p@S
-                norms.append(np.linalg.norm(normalized, ord=2) if np.isfinite(normalized).all() else np.inf)
-            pair[mode] = np.array(norms)
-        rows.append(pair)
-    return rows
-
-
 def _executions(policy, plans, x0, params, primary, include_lqr, scenarios, substeps,
-                execution_modes, refine):
-    runs = []
-    for plan in plans:
-        method, proposal = plan['method'], plan['proposal']
-        cases = scenarios if proposal == primary else {'nominal': {}}
-        for mode in execution_modes:
-            for name, scenario in cases.items():
-                keep = name == 'nominal' or 'kick' in scenario
-                rows = [_execute(policy, plan, x0, params, method, proposal, mode, name, scenario, s,
-                                 keep_fine=keep) for s in dict.fromkeys(substeps)]
-                fine = max(substeps)
-                boundary = any(0.8 <= r['metrics']['band_ratio'] <= 1.2 for r in rows)
-                if refine and fine > 1 and (name == 'nominal' or boundary):
-                    rows.append(_execute(policy, plan, x0, params, method, proposal, mode, name,
-                                         scenario, 2*fine, keep_fine=keep))
-                runs.extend(rows)
+                execution_modes, refine, progress=False):
+    jobs = [(plan, plan['method'], plan['proposal'], mode, name, scenario)
+            for plan in plans for mode in execution_modes
+            for name, scenario in (scenarios if plan['proposal'] == primary else {'nominal': {}}).items()]
     if include_lqr:
-        for name, scenario in scenarios.items():
-            for s in dict.fromkeys(substeps):
-                runs.append(_execute(policy, None, x0, params, 'LQR', None, 'lqr_only', name, scenario,
-                                     s, keep_fine=name == 'nominal' or 'kick' in scenario))
+        jobs.extend((None, 'LQR', None, 'lqr_only', name, scenario) for name, scenario in scenarios.items())
+
+    runs = []
+    for plan, method, proposal, mode, name, scenario in tqdm(
+            jobs, desc='Execute policies', unit='case', disable=not (progress and jobs)):
+        keep = name == 'nominal' or 'kick' in scenario
+        rows = [_execute(policy, plan, x0, params, method, proposal, mode, name, scenario, s,
+                         keep_fine=keep) for s in dict.fromkeys(substeps)]
+        fine = max(substeps)
+        boundary = any(0.8 <= r['metrics']['band_ratio'] <= 1.2 for r in rows)
+        if plan is not None and refine and fine > 1 and (name == 'nominal' or boundary):
+            rows.append(_execute(policy, plan, x0, params, method, proposal, mode, name,
+                                 scenario, 2*fine, keep_fine=keep))
+        runs.extend(rows)
 
     nominal = {(r['method'],r['proposal'],r['mode'],r['substeps']):r['_fine_x'] for r in runs
                if r['scenario'] == 'nominal'}
@@ -204,7 +195,8 @@ def _executions(policy, plans, x0, params, primary, include_lqr, scenarios, subs
 
 def optimize(model, params, proposals=None, *, x0=None, xg=None, modes=('iLQR','DDP','LQR'),
              scenarios=None, substeps=(1,4), hold=5., execution_modes=('open_loop','open_then_lqr','closed_loop'),
-             primary='zero', refine=True, checks=True, repeats=1, Q_L=None, R_L=0.01):
+             primary='zero', refine=True, checks=True, repeats=1, Q_L=None, R_L=0.01,
+             progress=False):
     x0 = np.zeros(4) if x0 is None else np.asarray(x0, dtype=float)
     xg = np.array([np.pi,0.,0.,0.]) if xg is None else np.asarray(xg, dtype=float)
     proposals = default_proposals(params) if proposals is None else proposals
@@ -216,26 +208,29 @@ def optimize(model, params, proposals=None, *, x0=None, xg=None, modes=('iLQR','
             raise ValueError(f'Proposal {name} must contain {params.N} finite shoulder torques')
     policy = Policy(model, params, xg, hold, Q_L=Q_L, R_L=R_L)
     plans, warmup = [], {}
-    for method in modes:
-        if method == 'LQR': continue
-        C = METHODS[method](model, params=params)
-        C.Ni = 1
-        warmup[method] = C.optimize(x0, xg, next(iter(proposals.values()))).optim_time
-        C.Ni = params.max_itr
-        for name, u in proposals.items():
-            plans.append(_plan(C, method, name, x0, xg, u, repeats))
+    methods = [method for method in modes if method != 'LQR']
+    planners = METHODS if params.use_corrections else BASE_METHODS
+    with tqdm(total=len(methods)*(1+len(proposals)), desc='Plan trajectories', unit='task',
+              disable=not (progress and methods)) as bar:
+        for method in methods:
+            C = planners[method](model, params=params)
+            C.Ni = 1
+            bar.set_postfix_str(f'{method} warm-up')
+            warmup[method] = _solve(C, x0, xg, next(iter(proposals.values()))).optim_time
+            bar.update()
+            C.Ni = params.max_itr
+            for name, u in proposals.items():
+                bar.set_postfix_str(f'{method} {name}')
+                plans.append(_plan(C, method, name, x0, xg, u, repeats))
+                bar.update()
 
     # Compare the same proposal across methods. Preserve alternative planning outcomes.
     preferred = [primary] + [name for name in proposals if name != primary]
     primary = next((name for name in preferred if name in proposals and
                     all(any(p['method'] == method and p['proposal'] == name and p['gains'] is not None
                             for p in plans) for method in modes if method != 'LQR')), next(iter(proposals)))
-    if checks:
-        for plan in plans:
-            if plan['proposal'] == primary and plan['gains'] is not None:
-                plan['amplification'] = _amplification(policy, plan)
     runs = _executions(policy, plans, x0, params, primary, 'LQR' in modes, scenarios, substeps,
-                       execution_modes, refine)
+                       execution_modes, refine, progress)
     return dict(model=asdict(model), params=asdict(params), x0=x0, xg=xg, dt=params.dt, N=params.N,
                 hold_steps=policy.hold_steps, proposals=proposals, primary=primary, scenarios=scenarios,
                 thresholds=dict(angle=float(np.deg2rad(5)), velocity=0.25,
@@ -249,7 +244,7 @@ def optimize(model, params, proposals=None, *, x0=None, xg=None, modes=('iLQR','
                 model_checks=metrics.model_checks(model, params.dt) if checks else None)
 
 
-def replay(results, *, scenarios=None, substeps=None, refine=None):
+def replay(results, *, scenarios=None, substeps=None, refine=None, progress=False):
     """Execute saved plans with the same feedback gains, without reoptimizing."""
     p = results['params'] | {key: np.asarray(results['params'][key]) for key in ('Q','Q_N','R')}
     params = ControllerParams(**p)
@@ -263,7 +258,7 @@ def replay(results, *, scenarios=None, substeps=None, refine=None):
     modes = results.get('execution_modes', ('open_loop','open_then_lqr','closed_loop'))
     include_lqr = results.get('include_lqr', any(r['method'] == 'LQR' for r in results['runs']))
     runs = _executions(policy, results['plans'], results['x0'], params, results['primary'], include_lqr,
-                       scenarios, substeps, modes, refine)
+                       scenarios, substeps, modes, refine, progress)
     return results | dict(runs=runs, scenarios=scenarios, substeps=substeps, refine=refine)
 
 
@@ -287,6 +282,7 @@ def save(results, path=RESULT_PATH):
 
 def load(path=RESULT_PATH):
     results = json.loads(Path(path).read_text(encoding='utf-8'))
+    results['params'].setdefault('use_corrections', True)
     for row in results['plans']+results['runs']:
         row['x'] = np.array(row['x'], dtype=float).reshape(-1, 4)
         row['u'] = np.array(row['u'], dtype=float).reshape(-1, 1)
@@ -304,6 +300,7 @@ def display_run(results, run=0):
 
 
 def sweep(model, params, *, cap=100, factors=None, methods=('iLQR', 'DDP'), progress=False):
+    """Screen named factors or exact (factor, level) pairs. None runs every setting."""
     base = replace(params, max_itr=cap)
     T = base.N*base.dt
     candidates = [('baseline', '1', base, .01)]
@@ -340,27 +337,28 @@ def sweep(model, params, *, cap=100, factors=None, methods=('iLQR', 'DDP'), prog
                      Q_N=np.diag([np.deg2rad(5)**-2]*2 + [.25**-2]*2))
     candidates.append(('weights', 'scale-based plan', scaled, .01))
 
+    if factors is not None:
+        factors = {factors} if isinstance(factors, str) else set(factors)
+        candidates = [c for c in candidates if c[0] in factors or c[:2] in factors]
     rows = []
-    for factor, level, p, R_L in candidates:
-        if factors is not None and factor not in factors:
-            continue
-        cases = default_scenarios(p.N*p.dt)
-        cases = {name: cases[name] for name in ('nominal', 'offset_q1_+1', 'kick_50_dq2_-1')}
-        result = optimize(model, p, {'zero': np.zeros((p.N, 1))}, modes=methods, scenarios=cases,
-                          substeps=(4,), checks=False, refine=False, execution_modes=('closed_loop',), R_L=R_L)
-        for plan in result['plans']:
-            m = [r['metrics'] for r in result['runs'] if r['method'] == plan['method']]
-            J0 = metrics.quadratic_cost(result['xg'], plan['x'], plan['u'], p.dt, base.Q, base.Q_N, base.R) \
-                if len(plan['u']) == p.N else None
-            rows.append(dict(factor=factor, level=level, method=plan['method'], params=asdict(p),
-                             T=p.N*p.dt, R_L=R_L, J=plan['J'], baseline_J=J0,
-                             status=plan['status'], iterations=plan['iterations'], seconds=plan['seconds'],
-                             forward_trials=plan['forward_trials'], backward_failures=plan['backward_failures'],
-                             hessian_repairs=plan['hessian_repairs'], repair_eigenvalues=plan['repair_eigenvalues'],
-                             peak_torque=plan['peak_torque'], capture_rate=float(np.mean([x['capture'] for x in m])),
-                             success_rate=float(np.mean([x['success'] for x in m])), cases=list(cases)))
-        if progress:
-            print(f'{factor} {level}: {len(result["plans"])} plans', flush=True)
+    with tqdm(candidates, desc='Parameter screen', unit='setting', disable=not (progress and candidates)) as bar:
+        for factor, level, p, R_L in bar:
+            bar.set_postfix_str(f'{factor} {level}')
+            cases = default_scenarios(p.N*p.dt)
+            cases = {name: cases[name] for name in ('nominal', 'offset_q1_+1', 'kick_50_dq2_-1')}
+            result = optimize(model, p, {'zero': np.zeros((p.N, 1))}, modes=methods, scenarios=cases,
+                              substeps=(4,), checks=False, refine=False, execution_modes=('closed_loop',), R_L=R_L)
+            for plan in result['plans']:
+                m = [r['metrics'] for r in result['runs'] if r['method'] == plan['method']]
+                J0 = metrics.quadratic_cost(result['xg'], plan['x'], plan['u'], p.dt, base.Q, base.Q_N, base.R) \
+                    if len(plan['u']) == p.N else None
+                rows.append(dict(factor=factor, level=level, method=plan['method'], params=asdict(p),
+                                 T=p.N*p.dt, R_L=R_L, J=plan['J'], baseline_J=J0,
+                                 status=plan['status'], iterations=plan['iterations'], seconds=plan['seconds'],
+                                 forward_trials=plan['forward_trials'], backward_failures=plan['backward_failures'],
+                                 hessian_repairs=plan['hessian_repairs'], repair_eigenvalues=plan['repair_eigenvalues'],
+                                 peak_torque=plan['peak_torque'], capture_rate=float(np.mean([x['capture'] for x in m])),
+                                 success_rate=float(np.mean([x['success'] for x in m])), cases=list(cases)))
     return rows
 
 

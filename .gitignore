@@ -36,3 +36,6 @@ Thumbs.db
 *.log
 tmp/
 *.tmp
+
+# Local experiment runs
+/results/live_study.json

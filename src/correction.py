@@ -1,16 +1,27 @@
 from functools import wraps
 
+from jax import jit as compile_step  # LQR, DDP, and standalone RK4 for the simulator and examples.
 import numpy as np
 
 from src.metrics import TrajectoryResult
 
 
+# Paired solve times in results/correction_speed.json and results/speed_ablation.json.
+# Ratios are bypass/enabled. Near-upright ratios use iLQR unless specified.
+# compile_step: 1.03× for LQR and DDP; 0.95–0.97× for iLQR, where it is bypassed.
+
+
 def backtracking(decay=0.5, steps=16):
+    # Scheduler: alpha grid for iLQR and DDP.
+    # Timed the step policy during the solve. Grid setup occurs once before the solve.
+    # 1.04× vs full steps near upright. From hanging, J = 10.54 vs 21.74 at 150 iterations.
     assert 0 < decay < 1, 'Alpha decay must be between 0 and 1'
     return decay ** np.arange(steps)
 
 
 def invalid_run(x, u, J, dt):
+    # Used by the optimizer guards, line search, and animation examples.
+    # 0.94× near upright with the same solve outcome.
     for name, values in [('state', x), ('torque', u)]:
         failure = np.flatnonzero(~np.isfinite(values).all(axis=1))
         if failure.size:
@@ -21,6 +32,8 @@ def invalid_run(x, u, J, dt):
 
 
 def guard_result(optimize):
+    # LQR, iLQR, and DDP: isolate invalid optimizer results.
+    # 0.90× near upright with the same solve outcome.
     @wraps(optimize)
     def wrapped(self, *args, **kwargs):
         self.damping, self.error = 0., None
@@ -44,6 +57,8 @@ def guard_result(optimize):
 
 
 def value_hessian(controller, P):
+    # iLQR and DDP: stabilize P_N and P_k in the backward pass.
+    # 12.47× near upright, converging in 2 iterations vs reaching the cap of 20.
     if not np.isfinite(P).all(): raise FloatingPointError('Nonfinite value Hessian')
     P = np.asarray(P)
     # Restore symmetry before the next backward step.
@@ -51,12 +66,16 @@ def value_hessian(controller, P):
 
 
 def direction(d, L):
+    # iLQR and DDP: validate backward gains before the line search.
+    # 0.98× near upright with the same solve outcome.
     if not (np.isfinite(d).all() and np.isfinite(L).all()):
         raise FloatingPointError('Nonfinite backward gains')
     return {'d': d, 'L': L}
 
 
 def control_hessian(H, mu, damping=0., repairs=None):
+    # iLQR and DDP: regularize H_uu before solving for the gains.
+    # Full helper: 1.02× near upright. Scalar eigenvalue shortcut: 1.34× iLQR, 1.08× DDP.
     if not np.isfinite(H).all(): raise FloatingPointError('Nonfinite control Hessian')
     H = np.asarray(H)
     scalar = H.shape == (1, 1)
@@ -75,6 +94,8 @@ def control_hessian(H, mu, damping=0., repairs=None):
 
 
 def guard_forward(forward_pass):
+    # iLQR and DDP: reject numerical failures at a trial alpha.
+    # 0.99× near upright with the same solve outcome.
     @wraps(forward_pass)
     def wrapped(self, *args, **kwargs):
         try:
@@ -86,6 +107,8 @@ def guard_forward(forward_pass):
 
 
 def trial(scheduler, controller, J, d):
+    # Scheduler: check candidate data and allow roundoff at convergence.
+    # 0.98× near upright. In the DDP stress test, handling roundoff cuts 20 capped iterations to 2.
     if invalid_run(controller.x, controller.u, J, getattr(controller, 'dt', 0.)):
         return np.inf
     tol = 100*np.finfo(float).eps*max(1., abs(controller.J_bar))
@@ -97,6 +120,8 @@ def trial(scheduler, controller, J, d):
 
 
 def retry(iteration, *, confirm_undamped=True):
+    # iLQR and DDP: retry with damping and confirm convergence with weaker damping.
+    # 1.10× near upright with the same solve outcome. DDP fails from hanging without retries.
     @wraps(iteration)
     def wrapped(self, *args, **kwargs):
         error = invalid_run(self.x_bar, self.u_bar, self.J_bar, self.dt)
@@ -133,6 +158,8 @@ def retry(iteration, *, confirm_undamped=True):
 
 
 def run_controller(instance, *inputs, seed=None):
+    # Animation examples: validate, replay, and print the run status.
+    # Replay and validation wrap the solve and sit outside optimizer timing.
     name = type(instance).__name__
     try:
         with np.errstate(over='ignore', invalid='ignore', divide='ignore'):

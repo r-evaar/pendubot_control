@@ -33,11 +33,12 @@ def animate(model: PendubotModel, states, dt: float, torque=None) -> IFrame:
     return IFrame(
         src="about:blank",
         width="100%",
-        height=540,
+        height=410,
         extras=[
             'title="Pendubot animation"',
             'sandbox="allow-scripts"',
-            'style="display:block; width:100%; max-width:960px; height:auto; aspect-ratio:16 / 9; border:0"',
+            'style="display:block; width:100%; max-width:900px; height:clamp(385px,46vw,410px); '
+            'margin-inline:auto; color-scheme:only light; border:0"',
             f'srcdoc="{escape(page, quote=True)}"',
         ],
     )

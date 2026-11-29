@@ -11,9 +11,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from src.controllers import ControllerParams, LQR, iLQR, DDP, Scheduler
-from src import correction
+from src import controllers_base, correction, solver
 from src.metrics import TrajectoryResult, quadratic_cost, is_positive_definite
 from src.model import PendubotModel
+from src.policy import final_gains
 from src.simulator import animate
 from tests.animation import run_controller, x_example_controllers
 
@@ -61,6 +62,44 @@ class TestControllers(unittest.TestCase):
         self.assertFalse(np.shares_memory(result.x, C.x))
         self.assertEqual(C.Fx(self.xg, np.zeros(1)).dtype, np.float64)
         self.assertEqual(C.Fu(self.xg, np.zeros(1)).shape, (4, 1))
+
+    def test_base_controllers(self):
+        seed = np.zeros((self.params['N'], 1))
+        with patch.object(correction, 'invalid_run', side_effect=AssertionError('Used a correction')), \
+             patch.object(correction, 'control_hessian', side_effect=AssertionError('Used a correction')), \
+             patch.object(solver, 'compile_step', side_effect=AssertionError('Used a correction')):
+            for cls in (controllers_base.LQR, controllers_base.iLQR, controllers_base.DDP):
+                with self.subTest(cls=cls.__name__):
+                    C = cls(**self.params)
+                    C.rollout(self.x0)
+                    J_open = C.J(self.xg, C.x_bar, C.u_bar)
+                    args = () if cls is controllers_base.LQR else (seed,)
+                    result = C.optimize(self.x0, self.xg, *args)
+                    self.assertTrue(np.isfinite(result.J) and result.J < J_open)
+                    self.assertTrue((np.diff(result.Ji) <= 0).all())
+                    self.assertIs(C.history[-1], result)
+                    C.u_bar = result.u.copy()
+                    C.rollout(self.x0)
+                    np.testing.assert_allclose(C.x_bar, result.x, rtol=0., atol=1e-10)
+
+    def test_base_final_gains_does_not_retry(self):
+        C = controllers_base.iLQR(**self.params)
+        plan = SimpleNamespace(x=C.x_bar, u=C.u_bar)
+        with patch.object(C, 'backward_pass', side_effect=np.linalg.LinAlgError) as backward:
+            with self.assertRaises(np.linalg.LinAlgError):
+                final_gains(C, plan, self.xg)
+            backward.assert_called_once_with(self.xg)
+
+    def test_base_scheduler_uses_strict_cost_decrease(self):
+        scheduler = controllers_base.Scheduler()
+        C = SimpleNamespace(J_bar=10., x=np.ones((2, 4)), u=np.ones((1, 1)),
+                            x_bar=np.zeros((2, 4)), u_bar=np.zeros((1, 1)))
+        for J, status in ((np.nextafter(10., np.inf), 'FAILED'), (10., 'CONVERGED')):
+            C.forward_pass = lambda *args: J
+            scheduler(C, xg=self.xg, d=np.zeros((1, 1)), L=np.zeros((1, 1, 4)))
+            self.assertEqual(scheduler.STAT, status)
+            np.testing.assert_array_equal(C.x_bar, np.zeros((2, 4)))
+            self.assertEqual(C.J_bar, 10.)
 
     def test_lqr_invalid_run(self):
         params = self.params | dict(Q=np.diag([10., 10., 1., 1.]),
@@ -122,6 +161,16 @@ class TestControllers(unittest.TestCase):
         self.assertEqual(result.iterations, 0)
         self.assertIs(C.history[-1], result)
         self.assertFalse(np.shares_memory(C.u_bar, initial_u))
+
+    def test_ilqr_step_compilation(self):
+        params = self.params | dict(max_itr=2)
+        seed = np.zeros((params['N'], 1))
+        result = iLQR(**params).optimize(self.x0, self.xg, seed)
+        with patch.object(iLQR, '_compile_step', True):
+            compiled = iLQR(**params).optimize(self.x0, self.xg, seed)
+        self.assertEqual((result.status, result.Ji), (compiled.status, compiled.Ji))
+        np.testing.assert_array_equal(result.x, compiled.x)
+        np.testing.assert_array_equal(result.u, compiled.u)
 
     def test_scheduler(self):
         scheduler = Scheduler()

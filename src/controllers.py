@@ -27,9 +27,11 @@ class ControllerParams:
     eps_J: float = 1e-6
     eps_u: float = 1e-6
     mu: float = 1.
+    use_corrections: bool = True
 
 
 class Controller(ABC):
+    _compile_step = True
 
     def __init__(self, model, *, params=None, **kwargs):
         if params is None:
@@ -38,8 +40,8 @@ class Controller(ABC):
             params = replace(params, **kwargs)
         self.params = params
         self.dt, self.N = params.dt, params.N
-        # Compile the RK4 step F(x_k, u_k) = x_k + dt*(k1 + 2*k2 + 2*k3 + k4)/6.
-        self.F = discretize(model.dynamics, self.dt)
+        # RK4 step F(x_k, u_k) = x_k + dt*(k1 + 2*k2 + 2*k3 + k4)/6.
+        self.F = discretize(model.dynamics, self.dt, compiled=self._compile_step)
         self.Q, self.Q_N, self.R = params.Q, params.Q_N, params.R
         self.n, self.m = self.Q.shape[0], self.R.shape[0]
         # Store derivative functions, then evaluate at (x, u).
@@ -182,6 +184,7 @@ class Scheduler:
         return self.STAT in ['ACCEPTED', 'CONVERGED', 'FAILED']
 
 class iLQR(Controller):
+    _compile_step = False # The scan and batched Jacobians compile F.
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs) # Fx & Fu are in parent class
@@ -282,6 +285,7 @@ class iLQR(Controller):
 
 
 class DDP(iLQR):
+    _compile_step = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
