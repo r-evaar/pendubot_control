@@ -24,6 +24,7 @@ def guard_result(optimize):
     @wraps(optimize)
     def wrapped(self, *args, **kwargs):
         self.damping, self.error = 0., None
+        self.repair_eigenvalues = []
         try:
             with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
                 result = optimize(self, *args, **kwargs)
@@ -55,28 +56,22 @@ def direction(d, L):
     return {'d': d, 'L': L}
 
 
-def guard_regularization(regularize):
-    @wraps(regularize)
-    def wrapped(self, H):
-        if not np.isfinite(H).all(): raise FloatingPointError('Nonfinite control Hessian')
-        H = np.asarray(H)
-        H = H/2 + H.T/2
-        damping = getattr(self, 'damping', 0.)
-        if damping:
-            H = H + damping*np.eye(H.shape[0])
-            np.linalg.cholesky(H) # Retry the whole pass if damping is insufficient.
-            return H
-        e_H = np.linalg.eigvalsh(H).min()
-        if e_H <= 0:
-            # lmbda = self.mu - e_H
-            # return H+lmbda*np.eye(H.shape[0])
-            # --
-            # To avoid singular or indefinite Hessians:
-            # Add mu last so large Hessians do not round it away.
-            I = np.eye(H.shape[0])
-            return (H - e_H*I) + self.mu*I
-        return regularize(self, H)
-    return wrapped
+def control_hessian(H, mu, damping=0., repairs=None):
+    if not np.isfinite(H).all(): raise FloatingPointError('Nonfinite control Hessian')
+    H = np.asarray(H)
+    scalar = H.shape == (1, 1)
+    if not scalar: H = H/2 + H.T/2
+    if damping:
+        H = H + damping*np.eye(H.shape[0])
+        np.linalg.cholesky(H) # Retry the whole pass if damping is insufficient.
+        return H
+    e_H = H.item() if scalar else np.linalg.eigvalsh(H).min()
+    if e_H <= 0:
+        if repairs is not None: repairs.append(float(e_H))
+        # Add mu last so large Hessians do not round it away.
+        I = np.eye(H.shape[0])
+        return (H - e_H*I) + mu*I
+    return H
 
 
 def guard_forward(forward_pass):
@@ -101,7 +96,7 @@ def trial(scheduler, controller, J, d):
     return J
 
 
-def retry(iteration):
+def retry(iteration, *, confirm_undamped=True):
     @wraps(iteration)
     def wrapped(self, *args, **kwargs):
         error = invalid_run(self.x_bar, self.u_bar, self.J_bar, self.dt)
@@ -114,7 +109,7 @@ def retry(iteration):
                     log.extend(entries)
                     if self.scheduler.STAT != 'FAILED':
                         damping = getattr(self, 'damping', 0.)
-                        confirm = self.scheduler.STAT == 'CONVERGED' and damping > 0
+                        confirm = confirm_undamped and self.scheduler.STAT == 'CONVERGED' and damping > 0
                         if confirm:
                             # Confirm convergence again with weaker damping.
                             self.scheduler.STAT, self.scheduler.END = 'ACCEPTED', False

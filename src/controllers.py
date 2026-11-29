@@ -38,13 +38,17 @@ class Controller(ABC):
             params = replace(params, **kwargs)
         self.params = params
         self.dt, self.N = params.dt, params.N
+        # Compile the RK4 step F(x_k, u_k) = x_k + dt*(k1 + 2*k2 + 2*k3 + k4)/6.
         self.F = discretize(model.dynamics, self.dt)
         self.Q, self.Q_N, self.R = params.Q, params.Q_N, params.R
         self.n, self.m = self.Q.shape[0], self.R.shape[0]
         # Store derivative functions, then evaluate at (x, u).
+        # JIT the discrete Jacobians F_x = dF/dx and F_u = dF/du.
         self.Fx = jax.jit(jax.jacfwd(self.F, argnums=0))
         self.Fu = jax.jit(jax.jacfwd(self.F, argnums=1))
         # Bind the fixed cost parameters.
+        # Vectorized J = h(x_N) + sum_k g_k, with e_k = x_k - xg.
+        # h = e_N^T Q_N e_N/2 and g_k = dt*(e_k^T Q e_k + u_k^T R u_k)/2.
         self.cost = lambda xg, x, u: quadratic_cost(xg, x, u, self.dt, self.Q, self.Q_N, self.R)
 
         self.x = np.empty((self.N + 1, 4))
@@ -80,6 +84,7 @@ class Controller(ABC):
         assert is_positive_definite(self.R), "R must be positive definite"
 
     def rollout(self, x0):
+        # Scan x_bar_{k+1} = F(x_bar_k, u_bar_k) from x_bar_0 = x0.
         x, _ = scan_rollout(self.F, np.asarray(x0, dtype=float), self.u_bar)
         self.x_bar[:] = x
 
@@ -99,18 +104,22 @@ class LQR(Controller):
     def backward_pass(self, xg):
         m = self.R.shape[0]
         K = np.empty((self.N, m, 4))
+        # Reuse A = F_x(xg, 0) and B = F_u(xg, 0) at every k.
         Farg = [xg, np.zeros(self.R.shape[0])]
         A, B = jax.device_get((self.Fx(*Farg), self.Fu(*Farg)))
         for k in range(self.N - 1, -1, -1):
             H_uu = self.dt * self.R + B.T @ self.P @ B
+            # Store H_xu,k^T = B^T P_{k+1} A for K_k = H_uu,k^-1 H_xu,k^T.
             H_xu = B.T @ self.P @ A
             K[k] = np.linalg.solve(H_uu, H_xu)
+            # Overwrite P_{k+1} with P_k once K_k is known.
             self.P = self.dt * self.Q \
                 + K[k].T @ (self.dt * self.R) @ K[k] \
                 + (A - B @ K[k]).T @ self.P @ (A - B @ K[k])
         return [K]
 
     def forward_pass(self, x0, xg, K):
+        # Zero feedforward gives u_k = -K_k(x_k - xg), then x_{k+1} = F(x_k, u_k).
         x_ref = np.broadcast_to(xg, (self.N, self.n))
         x, u = scan_rollout(self.F, np.asarray(x0, dtype=float), np.zeros_like(self.u), x_ref, K)
         self.x[:], self.u[:] = x, u
@@ -120,6 +129,7 @@ class Scheduler:
     def __init__(self, eps_J=1e-6, eps_u=1e-6, decay=0.5):
         self.eps_J = eps_J
         self.eps_u = eps_u
+        # Precompute alpha_i = decay**i, starting at alpha_0 = 1.
         self.alphas = correction.backtracking(decay)
         self.i = len(self.alphas)
         self.STAT = 'INIT'
@@ -130,7 +140,10 @@ class Scheduler:
         self.log = [] # [alpha, cond, J, STAT]
         for i in range(self.i):
             J = controller.forward_pass(self.alphas[i], kwargs['d'], kwargs['L'], kwargs['xg'])
+            # Near convergence, a roundoff-sized cost increase can give Delta_J = 0.
             J = correction.trial(self, controller, J, kwargs['d'])
+            # Pack the notes' tests for finite J_new and Delta_J = J_bar - J_new.
+            # Converge if 0 <= Delta_J <= eps_J and max_k ||d_k|| <= eps_u.
             delta_J = controller.J_bar - J
             res = int("".join("1" if cond else "0" for cond in [
                 np.isfinite(J),
@@ -201,6 +214,7 @@ class iLQR(Controller):
                 Ji.append(self.J_bar)
             if terminated: break
         self.x, self.u = self.x_bar.copy(), self.u_bar.copy()
+        # policy.final_gains recomputes L_k = H_uu,k^-1 H_xu,k^T on the final plan for replay.
         return TrajectoryResult(
             x=self.x.copy(), u=self.u.copy(), J=self.J_bar,
             status=self.scheduler.STAT if terminated else 'ITERATION_LIMIT',
@@ -214,27 +228,29 @@ class iLQR(Controller):
         # Forward inside the scheduler
         return self.scheduler(self, **terms)
 
-    @correction.guard_regularization
     def regularize(self, H):
-        e_Hs = np.linalg.eigvalsh(H)
-        e_H = np.min(e_Hs)
-        if e_H <= 0:
-            lmbda = self.mu - e_H
-            return H+lmbda*np.eye(H.shape[0])
-        return H
+        # With zero retry damping, H_reg = H + (mu - e_H)*I when e_H = lambda_min(H) <= 0.
+        # For scalar H, e_H = H[0, 0]. Add mu last to preserve it in floating point.
+        # Damped retries use H_reg = (H + H^T)/2 + damping*I.
+        return correction.control_hessian(H, self.mu, getattr(self, 'damping', 0.),
+                                          getattr(self, 'repair_eigenvalues', None))
 
     def local_hessians(self, k, A, B):
         H_xx = self.dt * self.Q + A.T @ self.P @ A
+        # The notes use H_xu,k = A_k^T P_{k+1} B_k. Store its transpose for the solve.
         H_xu = B.T @ self.P @ A
         H_uu = self.dt * self.R + B.T @ self.P @ B
         return H_xx, H_xu, H_uu
 
     def backward_pass(self, xg):
         # Terminal values for each backward pass.
+        # rho[k] is p_k in the notes. Reuse self.P for P_N, ..., P_0.
         self.rho = np.zeros((self.N + 1, self.n))
         self.rho[self.N] = self.Q_N @ (self.x_bar[self.N] - xg)
-        self.P = correction.value_hessian(self, self.Q_N.copy())
+        # P_N = Q_N. value_hessian applies (P + P^T)/2 + damping*I here and at each update.
+        self.P = correction.value_hessian(self, self.Q_N)
         d, L = np.zeros((self.N, self.m)), np.zeros((self.N, self.m, self.n))
+        # Batch A_k = F_x(x_bar_k, u_bar_k) and B_k = F_u(x_bar_k, u_bar_k) with vmap.
         A_all, B_all = jax.device_get(self._jacobians(self.x_bar[:-1], self.u_bar))
         for k in range(self.N - 1, -1, -1):
             A, B = A_all[k], B_all[k]
@@ -246,8 +262,10 @@ class iLQR(Controller):
             H_xx, H_xu, H_uu = self.local_hessians(k, A, B)
             
             H_uu = self.regularize(H_uu)
+            # Use linear solves for d_k = H_uu,k^-1 h_u,k and L_k = H_uu,k^-1 H_xu,k^T.
             L[k] = np.linalg.solve(H_uu, H_xu)
             d[k] = np.linalg.solve(H_uu, h_u)
+            # p_k = h_x,k - H_xu,k d_k and P_k = H_xx,k - H_xu,k L_k.
             self.rho[k] = h_x - H_xu.T @ d[k]
             self.P = H_xx - H_xu.T @ L[k] # Positive gain convention.
             self.P = correction.value_hessian(self, self.P)
@@ -255,6 +273,8 @@ class iLQR(Controller):
 
     @correction.guard_forward
     def forward_pass(self, alpha, d, L, xg):
+        # u_k^new = u_bar_k - alpha*d_k - L_k(x_k - x_bar_k).
+        # Precompute feedforward. The scan applies feedback and steps x_{k+1} = F(x_k, u_k^new).
         u_ff = self.u_bar - alpha*d
         x, u = scan_rollout(self.F, self.x_bar[0], u_ff, self.x_bar[:-1], L)
         self.x[:], self.u[:] = x, u
@@ -265,6 +285,7 @@ class DDP(iLQR):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Nested jacfwd computes F_ab,j = d^2 F_j/(da db) for each next-state component j.
         self.Fxx = jax.jit(jax.jacfwd(self.Fx, argnums=0))
         self.Fuu = jax.jit(jax.jacfwd(self.Fu, argnums=1))
         self.Fxu = jax.jit(jax.jacfwd(self.Fx, argnums=1))
@@ -275,6 +296,7 @@ class DDP(iLQR):
         return self.Fxx(x, u), self.Fxu(x, u), self.Fuu(x, u)
 
     def backward_pass(self, xg):
+        # Batch F_ab,j(x_bar_k, u_bar_k) for all k before the backward recursion.
         self._hessian_batch = jax.device_get(self._hessians(self.x_bar[:-1], self.u_bar))
         try:
             return super().backward_pass(xg)
@@ -291,6 +313,7 @@ class DDP(iLQR):
         # Sum dynamics curvature over the next-state components.
         # [1] Multiply rho_j by F_ab,j
         # [2] Sum over j (DDP Correction term in `Derivations.PDF`)
+        # einsum evaluates H_ab,k += sum_j p_{k+1,j} F_ab,j for xx, xu, and uu.
         H_xx += np.einsum('j,jab->ab', rho, Fxx)
         H_xu += np.einsum('j,jab->ba', rho, Fxu) # Stored as (m, n).
         H_uu += np.einsum('j,jab->ab', rho, Fuu)

@@ -1,0 +1,87 @@
+{
+  "baseline_commit": "91a94cc",
+  "dt": 0.02,
+  "N": 250,
+  "max_itr": 20,
+  "Q": [
+    10.0,
+    10.0,
+    1.0,
+    1.0
+  ],
+  "Q_N": [
+    100.0,
+    100.0,
+    100.0,
+    100.0
+  ],
+  "R": 0.1,
+  "mu": 1.0,
+  "eps_J": 1e-06,
+  "eps_u": 1e-06,
+  "a_decay": 0.5,
+  "shift_stress": {
+    "H_uu": -1e+20,
+    "mu": 1.0,
+    "naive": 0.0,
+    "ordered": 1.0
+  },
+  "runs": [
+    {
+      "case": "near",
+      "method": "iLQR",
+      "variant": "production",
+      "status": "CONVERGED",
+      "iterations": 3,
+      "J": 0.0894846754942896,
+      "seconds": 0.029496400034986436,
+      "angle_deg": 0.00011500967539671815,
+      "speed": 7.879298804201543e-07,
+      "peak_torque": 2.1801344147313095,
+      "monotonic": true,
+      "rejected": 0
+    },
+    {
+      "case": "near",
+      "method": "iLQR",
+      "variant": "no_roundoff",
+      "status": "CONVERGED",
+      "iterations": 3,
+      "J": 0.08948467549428861,
+      "seconds": 0.03528700000606477,
+      "angle_deg": 0.00011500967526949597,
+      "speed": 7.87929881316502e-07,
+      "peak_torque": 2.1801344219668564,
+      "monotonic": true,
+      "rejected": 3
+    },
+    {
+      "case": "near",
+      "method": "DDP",
+      "variant": "production",
+      "status": "CONVERGED",
+      "iterations": 2,
+      "J": 0.08948467549428896,
+      "seconds": 0.053708699997514486,
+      "angle_deg": 0.00011500965468494606,
+      "speed": 7.879297410607733e-07,
+      "peak_torque": 2.1801344083198777,
+      "monotonic": true,
+      "rejected": 0
+    },
+    {
+      "case": "near",
+      "method": "DDP",
+      "variant": "no_roundoff",
+      "status": "ITERATION_LIMIT",
+      "iterations": 20,
+      "J": 0.08948467549428703,
+      "seconds": 1.3760660999687389,
+      "angle_deg": 0.00011500965473583493,
+      "speed": 7.879297390606576e-07,
+      "peak_torque": 2.180134408337238,
+      "monotonic": true,
+      "rejected": 585
+    }
+  ]
+}

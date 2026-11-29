@@ -1,0 +1,7 @@
+jax
+numpy
+scipy
+matplotlib
+ipython
+jupyterlab
+path
